@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Calendar, List } from 'lucide-react'
 import EventList from '@/components/event-list'
 import EventCalendar from '@/components/event-calendar'
+import PushOptIn from '@/components/push-opt-in'
 
 interface DashboardViewProps {
   events: any[]
@@ -18,6 +19,9 @@ export default function DashboardView({ events, myAttendances, allAttendances, i
 
   return (
     <div className="space-y-4">
+      {/* 新しい予定の通知（オン・オフ） */}
+      <PushOptIn />
+
       {/* ビュー切り替えボタン */}
       <div className="flex justify-end gap-2">
         <Button

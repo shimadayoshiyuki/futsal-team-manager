@@ -121,6 +121,7 @@
 
 ### 通知
 - **LINE Notify** API
+- **Web Push**（PWA。ホーム画面に追加したアプリ・ブラウザへの通知）
 
 ## セットアップ
 
@@ -194,6 +195,23 @@ WHERE email = 'your-email@example.com';
 ## LINE Notify 通知の設定
 
 LINE Notifyの設定方法は [LINE_NOTIFY_SETUP.md](./LINE_NOTIFY_SETUP.md) を参照してください。
+
+## プッシュ通知（PWA）の設定
+
+新しいイベントを作成すると、LINE グループとは別に「通知をオンにしたメンバーの端末」へプッシュ通知が届きます。
+LINE グループに入っていないメンバーにも届きます。
+
+1. Supabase の SQL Editor で `supabase/push-01-subscriptions.sql` を実行（通知を受け取る端末を保存するテーブル）
+2. 鍵を作る：`npx web-push generate-vapid-keys`
+3. `.env.local` と Vercel の環境変数に `NEXT_PUBLIC_VAPID_PUBLIC_KEY`・`VAPID_PRIVATE_KEY`・`VAPID_SUBJECT`（サイトのURL）を設定して再デプロイ
+4. トップ画面の「通知を受け取る」を押して、「テスト通知」で届くか確認
+
+端末ごとの違い：
+- **iPhone**：Safari で開き、共有ボタン →「ホーム画面に追加」したアプリからでないと通知をオンにできません（iOS 16.4 以降）。アイコンに未入力の予定の数が出ます
+- **Android**：Chrome ならそのままオンにできます。アイコンの数字は出ず、通知だけです
+- **LINE のアプリ内ブラウザ**：通知を使えません。「ブラウザで開く」で開き直してください
+
+アイコンの数字は「今日以降の予定のうち、出欠をまだ入れていない数」です。通知が届いたときと、アプリを開いたときに更新されます。
 
 ## デプロイ
 
@@ -330,6 +348,7 @@ UPDATE public.users SET is_admin = TRUE WHERE email = 'your-email@example.com';
 
 ### 通知が届かない
 - `.env.local` の `LINE_NOTIFY_TOKEN` を確認
+- プッシュ通知が届かない：Vercel に VAPID の環境変数があるか、`push-01-subscriptions.sql` を実行したかを確認。iPhone はホーム画面のアイコンから開いているか、端末の設定 > 通知 でこのアプリが許可されているかを確認
 - [LINE_NOTIFY_SETUP.md](./LINE_NOTIFY_SETUP.md) を参照
 
 ### RLSエラーが発生する

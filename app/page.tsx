@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation'
 import DashboardView from '@/components/dashboard-view'
 import Header from '@/components/header'
 import { getCurrentUser } from '@/lib/auth'
+import { startOfTodayJst } from '@/lib/utils'
 
 export default async function HomePage() {
   // ログインユーザーの確認（Supabase Auth または 署名付きチームログインセッション）
@@ -22,11 +23,7 @@ export default async function HomePage() {
 
   // JSTでの本日の始まり（00:00:00）を計算してイベント一覧を取得
   // これにより、開始時刻を過ぎてもその日が終わるまでスケジュールが表示されるようになります
-  const now = new Date()
-  const jstOffset = 9 * 60 * 60 * 1000
-  const jstTime = new Date(now.getTime() + jstOffset)
-  jstTime.setUTCHours(0, 0, 0, 0)
-  const startOfTodayJST = new Date(jstTime.getTime() - jstOffset)
+  const startOfTodayJST = startOfTodayJst()
 
   // ここから下の読み取りは service role で行う（ログインの確認は上で済んでいる）。
   // 公開されている anon キーでは名簿・出欠・イベントを読めないように権限を外している（security-04）

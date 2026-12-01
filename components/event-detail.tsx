@@ -98,6 +98,8 @@ export default function EventDetail({ event, attendances, eventGuests, myAttenda
       })
 
       router.refresh()
+      // アプリのアイコンの数字（未入力の予定の数）を取り直す
+      window.dispatchEvent(new Event('badge:refresh'))
 
       // 少し遅延させてからローディング解除（視覚的フィードバック）
       setTimeout(() => {

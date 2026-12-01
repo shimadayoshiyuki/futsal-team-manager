@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { LogOut, Plus, User, Settings } from 'lucide-react'
+import { unsubscribeThisDevice } from '@/lib/push-client'
 
 interface HeaderProps {
   user: {
@@ -20,6 +21,18 @@ export default function Header({ user, appTitle = 'フットサルチーム管�
   const supabase = createClient()
 
   const handleLogout = async () => {
+    // この端末への通知を止める（ログイン中でないとサーバーの宛先を消せないので最初に行う。
+    // 失敗したり時間がかかったりしてもログアウトは続ける）
+    try {
+      await Promise.race([
+        unsubscribeThisDevice(),
+        new Promise((resolve) => setTimeout(resolve, 3000)),
+      ])
+    } catch (e) {
+      // エラーを無視
+    }
+    ;(navigator as Navigator & { clearAppBadge?: () => Promise<void> }).clearAppBadge?.().catch(() => {})
+
     // Supabase認証のログアウト
     await supabase.auth.signOut()
     

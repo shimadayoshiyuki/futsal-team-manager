@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { getCurrentUser } from '@/lib/auth'
 import { isUuid } from '@/lib/utils'
+import { isPushConfigured, sendPushToUsers, type PushPayload } from '@/lib/push'
 
 const NOTIFICATION_TYPES = ['event_created', 'reminder']
 
@@ -11,7 +12,7 @@ export async function POST(request: Request) {
   let type: string | undefined
 
   try {
-    // LINE グループに送れるのは管理者だけ（eventId は共有URLに入っているので、それだけで送れてはいけない）
+    // 通知を送れるのは管理者だけ（eventId は共有URLに入っているので、それだけで送れてはいけない）
     const currentUser = await getCurrentUser()
     if (!currentUser?.profile) {
       return NextResponse.json({ error: 'ログインが必要です' }, { status: 401 })
@@ -49,18 +50,6 @@ export async function POST(request: Request) {
       )
     }
 
-    // LINE Messaging API トークンと送信先の確認
-    const channelAccessToken = process.env.LINE_CHANNEL_ACCESS_TOKEN
-    const groupId = process.env.LINE_GROUP_ID
-
-    if (!channelAccessToken || !groupId) {
-      console.error('LINE_CHANNEL_ACCESS_TOKEN or LINE_GROUP_ID is not set')
-      return NextResponse.json(
-        { error: 'LINE Messaging API credentials are not configured' },
-        { status: 500 }
-      )
-    }
-
     // メッセージの構築
     const startDate = new Date(event.start_time)
     const optionsDate: Intl.DateTimeFormatOptions = { timeZone: 'Asia/Tokyo', month: 'short', day: 'numeric', weekday: 'short' }
@@ -77,42 +66,54 @@ export async function POST(request: Request) {
       request.headers.get('origin') ||
       (forwardedHost ? `${forwardedProto}://${forwardedHost}` : new URL(request.url).origin)
     ).replace(/\/$/, '')
-    const eventUrl = `${baseUrl}/events/${eventId}`
+    const eventPath = `/events/${eventId}`
+    const eventUrl = `${baseUrl}${eventPath}`
 
     const message = type === 'event_created'
       ? `\n⚽ 新しいイベントが作成されました！\n\n📅 ${event.title}\n📍 ${event.location}\n🕐 ${formattedDate} ${formattedTime}\n\n出欠登録をお願いします！\n${eventUrl}`
       : `\n⚽ イベントのリマインダー\n\n📅 ${event.title}\n📍 ${event.location}\n🕐 明日 ${formattedTime}\n\n出欠登録がまだの方はお願いします！\n${eventUrl}`
 
-    // LINE Messaging API (Push Message) 呼び出し
-    const response = await fetch('https://api.line.me/v2/bot/message/push', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${channelAccessToken}`,
-      },
-      body: JSON.stringify({
-        to: groupId,
-        messages: [
-          {
-            type: 'text',
-            text: message.trim()
-          }
-        ]
+    // LINE グループとプッシュ通知は別々に送る（片方が失敗しても、もう片方は届ける）
+    const [lineResult, pushResult] = await Promise.all([
+      sendLine(message.trim()),
+      sendPush({
+        title: type === 'event_created' ? '⚽ 新しい予定が入りました' : '⚽ 明日の予定',
+        body: `${type === 'event_created' ? formattedDate : '明日'} ${formattedTime}〜 ${event.title}\n📍 ${event.location}\n出欠の入力をお願いします`,
+        url: eventPath,
+        tag: `event-${eventId}`,
       }),
-    })
-
-    if (!response.ok) {
-      throw new Error(`LINE Messaging API request failed (status ${response.status})`)
-    }
+    ])
 
     // 通知履歴を保存
-    await supabase.from('notifications').insert({
-      event_id: eventId,
-      notification_type: type,
-      status: 'sent',
-    } as any)
+    const logs: Record<string, unknown>[] = [
+      {
+        event_id: eventId,
+        notification_type: type,
+        status: lineResult.ok ? 'sent' : 'failed',
+        error_message: lineResult.error ?? null,
+      },
+    ]
+    if (pushResult.configured) {
+      logs.push({
+        event_id: eventId,
+        notification_type: `push_${type}`,
+        status: pushResult.ok ? 'sent' : 'failed',
+        error_message: pushResult.error ?? null,
+      })
+    }
+    const { error: logError } = await supabase.from('notifications').insert(logs as any)
+    if (logError) console.error('Failed to save notification log:', logError.message)
 
-    return NextResponse.json({ success: true })
+    // LINE もプッシュも届かなかったときだけ失敗として返す
+    if (!lineResult.ok && !pushResult.delivered) {
+      return NextResponse.json({ error: 'Failed to send notification' }, { status: 500 })
+    }
+
+    return NextResponse.json({
+      success: true,
+      line: lineResult.ok,
+      push: { sent: pushResult.sent, failed: pushResult.failed },
+    })
   } catch (error: any) {
     console.error('Notification error:', error)
 
@@ -134,5 +135,65 @@ export async function POST(request: Request) {
       { error: 'Failed to send notification' },
       { status: 500 }
     )
+  }
+}
+
+// LINE グループに送る（LINE Messaging API の Push Message）
+async function sendLine(text: string): Promise<{ ok: boolean; error?: string }> {
+  const channelAccessToken = process.env.LINE_CHANNEL_ACCESS_TOKEN
+  const groupId = process.env.LINE_GROUP_ID
+
+  if (!channelAccessToken || !groupId) {
+    console.error('LINE_CHANNEL_ACCESS_TOKEN or LINE_GROUP_ID is not set')
+    return { ok: false, error: 'LINE Messaging API credentials are not configured' }
+  }
+
+  try {
+    const response = await fetch('https://api.line.me/v2/bot/message/push', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${channelAccessToken}`,
+      },
+      body: JSON.stringify({
+        to: groupId,
+        messages: [{ type: 'text', text }],
+      }),
+    })
+    if (!response.ok) {
+      return { ok: false, error: `LINE Messaging API request failed (status ${response.status})` }
+    }
+    return { ok: true }
+  } catch (error: any) {
+    console.error('LINE notification error:', error)
+    return { ok: false, error: error?.message ?? String(error) }
+  }
+}
+
+// 通知をオンにしている全員の端末に送る
+async function sendPush(payload: PushPayload): Promise<{
+  configured: boolean
+  ok: boolean
+  delivered: boolean
+  sent: number
+  failed: number
+  error?: string
+}> {
+  if (!isPushConfigured()) {
+    return { configured: false, ok: false, delivered: false, sent: 0, failed: 0 }
+  }
+  try {
+    const { sent, failed } = await sendPushToUsers(payload)
+    return {
+      configured: true,
+      ok: failed === 0 || sent > 0,
+      delivered: sent > 0,
+      sent,
+      failed,
+      error: failed > 0 ? `${failed}台に送れませんでした（${sent}台に送信）` : undefined,
+    }
+  } catch (error: any) {
+    console.error('Push notification error:', error)
+    return { configured: true, ok: false, delivered: false, sent: 0, failed: 0, error: error?.message ?? String(error) }
   }
 }
