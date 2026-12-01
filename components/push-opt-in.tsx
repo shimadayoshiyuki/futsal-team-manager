@@ -30,20 +30,24 @@ const DISMISS_KEY = 'push-opt-in-dismissed'
 
 export default function PushOptIn() {
   const [state, setState] = useState<State>('hidden')
+  // × で案内を閉じたか。閉じた後も、通知をオンにする入口は小さい1行で残す
+  const [dismissed, setDismissed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
 
   useEffect(() => {
     if (!VAPID_PUBLIC_KEY) return
 
-    const dismissed = localStorage.getItem(DISMISS_KEY) === '1'
-    const show = (next: State) => setState(dismissed && next !== 'subscribed' ? 'hidden' : next)
+    const wasDismissed = localStorage.getItem(DISMISS_KEY) === '1'
+    setDismissed(wasDismissed)
+    // LINE と iPhone の Safari への案内は、閉じたらもう出さない
+    const showGuide = (next: State) => setState(wasDismissed ? 'hidden' : next)
 
-    if (isLineInAppBrowser()) return show('line')
-    if (isIos() && !isStandalone()) return show('ios-install')
+    if (isLineInAppBrowser()) return showGuide('line')
+    if (isIos() && !isStandalone()) return showGuide('ios-install')
     if (!isPushSupported()) return
 
-    if (Notification.permission === 'denied') return show('denied')
+    if (Notification.permission === 'denied') return setState('denied')
 
     getExistingSubscription()
       .then(async (subscription) => {
@@ -52,15 +56,16 @@ export default function PushOptIn() {
           // 別の人がこの端末でログインし直したときなどのために、いまの人の端末として保存し直す
           saveSubscription(subscription).catch(() => {})
         } else {
-          show('default')
+          setState('default')
         }
       })
-      .catch(() => show('default'))
+      .catch(() => setState('default'))
   }, [])
 
   const dismiss = () => {
     localStorage.setItem(DISMISS_KEY, '1')
-    setState('hidden')
+    setDismissed(true)
+    if (state === 'line' || state === 'ios-install') setState('hidden')
   }
 
   const handleSubscribe = async () => {
@@ -70,6 +75,7 @@ export default function PushOptIn() {
       const ok = await subscribeThisDevice()
       if (ok) {
         localStorage.removeItem(DISMISS_KEY)
+        setDismissed(false)
         setState('subscribed')
         setMessage('通知をオンにしました')
       } else {
@@ -125,6 +131,24 @@ export default function PushOptIn() {
         <button type="button" onClick={handleUnsubscribe} disabled={busy} className="text-gray-500 underline-offset-2 hover:underline disabled:opacity-50">
           オフにする
         </button>
+        {message && <span className="text-gray-500">{message}</span>}
+      </div>
+    )
+  }
+
+  // 閉じた後は、カードの代わりに小さい1行だけ出す
+  if (dismissed && (state === 'default' || state === 'denied')) {
+    return (
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-gray-600">
+        <span className="flex items-center gap-1">
+          <BellOff className="h-4 w-4 text-gray-400" />
+          {state === 'default' ? '新しい予定の通知：オフ' : '新しい予定の通知：ブロック中（端末の設定で許可してください）'}
+        </span>
+        {state === 'default' && (
+          <button type="button" onClick={handleSubscribe} disabled={busy} className="text-blue-600 underline-offset-2 hover:underline disabled:opacity-50">
+            {busy ? '設定中...' : 'オンにする'}
+          </button>
+        )}
         {message && <span className="text-gray-500">{message}</span>}
       </div>
     )
